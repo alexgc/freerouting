@@ -1,11 +1,13 @@
 package app.freerouting;
 
 import app.freerouting.api.AppContextListener;
+import app.freerouting.autoroute.RoutingFailureLog;
 import app.freerouting.board.BoardLoader;
 import app.freerouting.constants.Constants;
 import app.freerouting.core.RoutingJob;
 import app.freerouting.core.RoutingJobState;
 import app.freerouting.drc.DesignRulesChecker;
+import app.freerouting.management.gson.GsonProvider;
 import app.freerouting.gui.DefaultExceptionHandler;
 import app.freerouting.gui.GuiManager;
 import app.freerouting.logger.FRLogger;
@@ -130,6 +132,14 @@ public class Freerouting {
         FRLogger.error("Couldn't save the output file '" + globalSettings.initialOutputFile + "'", e);
       }
 
+      // Write a per-connection failure-log JSON sidecar next to the
+      // SES output. Lever k-3a in tango-robot/pcb/TODO.md: lets
+      // downstream tooling (run-plan summary, ultrareview) see which
+      // nets the router actually failed on, with reason / pass / state
+      // — instead of just an aggregate "N unrouted" count. Best-effort:
+      // a write failure here does not fail the routing job.
+      WriteFailureLogSidecar(routingJob, globalSettings.initialOutputFile);
+
       // Print a sponsor/success-story message to stdout (not the log) once the
       // condition is met: ≥5 completed jobs and the user has not yet saved their email
       if ((globalSettings.statistics.jobsCompleted >= 5)
@@ -153,6 +163,88 @@ public class Freerouting {
     }
 
     return true;
+  }
+
+  /**
+   * Writes a per-connection failure-log JSON next to the SES output.
+   *
+   * <p>Path: {@code <sesOutputPath>.failures.json}. Best-effort —
+   * failures here are logged but never propagate to the routing job's
+   * exit code.
+   *
+   * <p>Schema (version 1):
+   * <pre>
+   * {
+   *   "version": 1,
+   *   "totalFailures": 41,
+   *   "failuresByNet": {"GND": 17, "+3V3": 15, "CAN_H": 1, ...},
+   *   "items": [
+   *     {"itemId": 1234, "netNo": 5, "netName": "GND",
+   *      "failureCount": 50, "lastPass": 47,
+   *      "lastState": "ROUTING", "lastReason": "no path found"},
+   *     ...
+   *   ]
+   * }
+   * </pre>
+   */
+  private static void WriteFailureLogSidecar(RoutingJob routingJob, String sesOutputPath) {
+    try {
+      if (routingJob == null || routingJob.board == null
+          || routingJob.board.failureLog == null) {
+        return;
+      }
+      java.util.List<RoutingFailureLog.ItemFailureInfo> all =
+          routingJob.board.failureLog.getAllFailures();
+      if (all.isEmpty()) {
+        return;
+      }
+
+      java.util.LinkedHashMap<String, Object> root = new java.util.LinkedHashMap<>();
+      root.put("version", 1);
+      root.put("totalFailures", all.size());
+
+      java.util.LinkedHashMap<String, Integer> byNet = new java.util.LinkedHashMap<>();
+      java.util.List<java.util.LinkedHashMap<String, Object>> items = new java.util.ArrayList<>();
+      for (RoutingFailureLog.ItemFailureInfo info : all) {
+        String netName = "";
+        try {
+          if (info.netNo > 0
+              && routingJob.board.rules != null
+              && routingJob.board.rules.nets != null) {
+            app.freerouting.rules.Net net = routingJob.board.rules.nets.get(info.netNo);
+            if (net != null && net.name != null) {
+              netName = net.name;
+            }
+          }
+        } catch (Exception _) {
+          // Net lookup is best-effort — fall through with empty name.
+        }
+
+        byNet.merge(netName, 1, Integer::sum);
+
+        java.util.LinkedHashMap<String, Object> entry = new java.util.LinkedHashMap<>();
+        entry.put("itemId", info.item == null ? -1 : info.item.get_id_no());
+        entry.put("netNo", info.netNo);
+        entry.put("netName", netName);
+        entry.put("failureCount", info.failureCount);
+        entry.put("lastPass", info.lastAttemptPass);
+        entry.put("lastState",
+            info.lastFailureState == null ? "" : info.lastFailureState.toString());
+        entry.put("lastReason", info.lastFailureReason);
+        items.add(entry);
+      }
+      root.put("failuresByNet", byNet);
+      root.put("items", items);
+
+      Path sidecar = Path.of(sesOutputPath + ".failures.json");
+      String json = GsonProvider.GSON.toJson(root);
+      Files.write(sidecar, json.getBytes(StandardCharsets.UTF_8));
+      FRLogger.info("Failure-log sidecar written to: " + sidecar);
+    } catch (Exception e) {
+      FRLogger.warn(
+          "Couldn't write failure-log sidecar next to '"
+              + sesOutputPath + "': " + e.getMessage());
+    }
   }
 
   private static boolean InitializeDRC(GlobalSettings globalSettings) {

@@ -63,7 +63,7 @@ public class RoutingFailureLog implements Serializable {
 
     /**
      * Gets all items that have exceeded the failure threshold.
-     * 
+     *
      * @return List of unroutable items
      */
     public List<ItemFailureInfo> getUnroutableItems() {
@@ -74,6 +74,19 @@ public class RoutingFailureLog implements Serializable {
             }
         }
         return unroutable;
+    }
+
+    /**
+     * Gets all recorded failures, including items below the
+     * give-up threshold. Used by the CLI to write a per-connection
+     * failure sidecar JSON next to the SES output (lever k-3a in the
+     * tango-robot pcb TODO) so downstream tooling can prioritise
+     * fixes on actual failure modes rather than guesses.
+     *
+     * @return List of every item that has at least one recorded failure
+     */
+    public List<ItemFailureInfo> getAllFailures() {
+        return new ArrayList<>(failures.values());
     }
 
     /**
