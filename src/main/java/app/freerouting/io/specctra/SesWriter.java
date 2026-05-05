@@ -280,9 +280,15 @@ public final class SesWriter {
     Collection<Item> netItems = board.get_connectable_items(netNo);
     boolean headerWritten = false;
     for (Item currItem : netItems) {
-      if (currItem.get_fixed_state() == FixedState.SYSTEM_FIXED) {
-        continue;
-      }
+      // tango-robot patch: emit SYSTEM_FIXED items in the SES output
+      // instead of silently dropping them. The pre-patch behaviour
+      // round-tripped (type fix) input wires lossily — `Wiring.calc_fixed`
+      // parsed them, the router honoured them, but the SES writer dropped
+      // them on output. The existing `writeFixedState` helper already
+      // emits "(type fix)" for SYSTEM_FIXED items, so removing the skip
+      // is sufficient. This unblocks two-pass priority-routing pipelines
+      // that splice pass-1 fixed wires into pass-2 DSN. See
+      // `pcb/TODO.md` Stream C1 of `2026-05-04-four-board-drc-clean-routes`.
       boolean isWire = currItem instanceof PolylineTrace;
       boolean isVia = currItem instanceof Via;
       boolean isConductionArea = currItem instanceof ConductionArea
